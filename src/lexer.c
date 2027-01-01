@@ -134,6 +134,7 @@ static Token makeNumberTokenLexer(Lexer* lexer, Error** error) {
   const char *startPtr = &lexer->text[lexer->pos.index];
   size_t len = 0;
   size_t dotCount = 0;
+  bool hasExponent = false;
   
   while (lexer->currChar != '\0' && (_is_digit(lexer->currChar) || lexer->currChar == '.')) {
     if (lexer->currChar == '.') {
@@ -143,6 +144,28 @@ static Token makeNumberTokenLexer(Lexer* lexer, Error** error) {
 
     len++;
     advanceLexer(lexer);
+  }
+
+  if (lexer->currChar == 'e' || lexer->currChar == 'E') {
+    hasExponent = true;
+    len++;
+    advanceLexer(lexer);
+
+    if (lexer->currChar == '+' || lexer->currChar == '-') {
+      len++;
+      advanceLexer(lexer);
+    }
+
+    if (!_is_digit(lexer->currChar)) {
+      if (*error == NULL)
+        *error = initLexerError(start, lexer->pos, lexer->filename, "Invalid exponent in numeric literal", lexer->text);
+      return (Token){ .type = TOK_INVALID };
+    }
+
+    while (_is_digit(lexer->currChar)) {
+      len++;
+      advanceLexer(lexer);
+    }
   }
 
   char stackBuf[128];
@@ -159,7 +182,7 @@ static Token makeNumberTokenLexer(Lexer* lexer, Error** error) {
   char *end;
   errno = 0;
   
-  if (dotCount == 0) {
+  if (dotCount == 0 && !hasExponent) {
     int64_t value = (int64_t)strtoll(numStr, &end, 10);
 
     // No digits found
@@ -180,7 +203,7 @@ static Token makeNumberTokenLexer(Lexer* lexer, Error** error) {
       return (Token){.type = TOK_INVALID};
     }
 
-    Token token = initToken(TOK_INT, &value, false, start, lexer->pos);
+    Token token = initToken(TOK_INT, &value, start, lexer->pos);
 
     return token;
   }
@@ -205,7 +228,7 @@ static Token makeNumberTokenLexer(Lexer* lexer, Error** error) {
     return (Token){.type = TOK_INVALID};
   }
 
-  Token token = initToken(TOK_FLOAT, &value, false, start, lexer->pos);
+  Token token = initToken(TOK_FLOAT, &value, start, lexer->pos);
 
   return token;
 }
@@ -225,7 +248,7 @@ static Token makeIdentifierLexer(Lexer *lexer) {
   TokType type = keywordType(startPtr, len);
 
   if (type != TOK_IDENTIFIER) {
-    return initToken(type, NULL, false, start, lexer->pos);
+    return initToken(type, NULL, start, lexer->pos);
   }
 
   char *idStr = arenaAlloc(stringArena, len + 1);
@@ -234,7 +257,7 @@ static Token makeIdentifierLexer(Lexer *lexer) {
   memcpy(idStr, startPtr, len);
   idStr[len] = '\0';
 
-  return initToken(TOK_IDENTIFIER, idStr, false, start, lexer->pos);
+  return initToken(TOK_IDENTIFIER, idStr, start, lexer->pos);
 }
 
 Token makeStringLexer(Lexer* lexer, Error** error) {
@@ -303,7 +326,9 @@ Token makeStringLexer(Lexer* lexer, Error** error) {
     finalStr = arenaRealloc(stringArena, buffer, capacity, len + 1);
   }
 
-  return initToken(TOK_STRING, finalStr, false, start, lexer->pos);
+  Token token = initToken(TOK_STRING, finalStr, start, lexer->pos);
+  token.len = len;
+  return token;
 }
 
 static Token makeCharLexer(Lexer *lexer, Error** error) {
@@ -350,7 +375,7 @@ static Token makeCharLexer(Lexer *lexer, Error** error) {
   }
   advanceLexer(lexer);
   
-  return initToken(TOK_INT, &value, false, start, lexer->pos);
+  return initToken(TOK_INT, &value, start, lexer->pos);
 }
 
 static Token makeNotEqualsToken(Lexer* lexer, Error** error) {
@@ -364,7 +389,7 @@ static Token makeNotEqualsToken(Lexer* lexer, Error** error) {
 
   if (lexer->currChar == '=') {
     advanceLexer(lexer);
-    return initToken(TOK_NE, NULL, false, start, lexer->pos);
+    return initToken(TOK_NE, NULL, start, lexer->pos);
   }
 
   if (*error == NULL) *error = initSyntaxError(start, lexer->pos, lexer->filename, "Expected '=' symbol after '!'", lexer->text);
@@ -378,10 +403,10 @@ static Token makeEqualsToken(Lexer* lexer) {
 
   if (lexer->currChar == '=') {
     advanceLexer(lexer);
-    return initToken(TOK_EE, NULL, false, start, lexer->pos);
+    return initToken(TOK_EE, NULL, start, lexer->pos);
   }
 
-  return initToken(TOK_EQ, NULL, false, start, lexer->pos);
+  return initToken(TOK_EQ, NULL, start, lexer->pos);
 }
 
 static Token makeLessThanToken(Lexer* lexer) {
@@ -391,10 +416,10 @@ static Token makeLessThanToken(Lexer* lexer) {
 
   if (lexer->currChar == '=') {
     advanceLexer(lexer);
-    return initToken(TOK_LTE, NULL, false, start, lexer->pos);
+    return initToken(TOK_LTE, NULL, start, lexer->pos);
   }
 
-  return initToken(TOK_LT, NULL, false, start, lexer->pos);
+  return initToken(TOK_LT, NULL, start, lexer->pos);
 }
 
 static Token makeGreaterThanToken(Lexer* lexer) {
@@ -404,10 +429,10 @@ static Token makeGreaterThanToken(Lexer* lexer) {
 
   if (lexer->currChar == '=') {
     advanceLexer(lexer);
-    return initToken(TOK_GTE, NULL, false, start, lexer->pos);
+    return initToken(TOK_GTE, NULL, start, lexer->pos);
   }
 
-  return initToken(TOK_GT, NULL, false, start, lexer->pos);
+  return initToken(TOK_GT, NULL, start, lexer->pos);
 }
 
 static inline Token _singleCharToken(Lexer *lexer, TokType tokenType) {
@@ -417,12 +442,12 @@ static inline Token _singleCharToken(Lexer *lexer, TokType tokenType) {
   advancePosition(&end, lexer->currChar);
   advanceLexer(lexer);
   
-  return initToken(tokenType, NULL, false, start, end);
+  return initToken(tokenType, false, start, end);
 }
 
 Token lexNextToken(Lexer *lexer, Error **error) {
   for (;;) {
-    if (lexer->currChar == ' ' || lexer->currChar == '\t' || lexer->currChar == '\n') {
+    if (lexer->currChar == ' ' || lexer->currChar == '\t' || lexer->currChar == '\n' || lexer->currChar == '\r') {
       advanceLexer(lexer);
       continue;
     }

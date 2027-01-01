@@ -1,4 +1,4 @@
-# Language Reference - Arc v0.5.0-beta
+# Language Reference - Arc v0.7.1
 
 This is how Arc looks when you write it, and how it behaves when you run it.
 
@@ -52,6 +52,8 @@ VAR empty = ""
 VAR withEscape = "line one\nline two"
 ```
 
+Strings have value semantics: assigning one string variable to another shares storage copy-on-write, so modifying one variable's string does not change the other.
+
 ### Lists
 
 Lists are ordered collections in square brackets. They can hold different types:
@@ -87,6 +89,7 @@ VAR x = 30      # redeclare, also ok
 
 CONSTVAL y = 10
 y = 20          # runtime error: cannot assign to constant "y"
+VAR y = 30      # name error: cannot redeclare constant "y"
 
 CONSTREF r = someList
 # r = other     # also constant, cannot rebind
@@ -127,7 +130,7 @@ FN fib(n) THEN
 END
 ```
 
-For speed, prefer iterative when `n` is large. `fibIter(1000)` is `0.03ms` while `fib(30)` recursive is `~90ms`. Memoized is also tiny at `0.008ms`.
+For speed, prefer iterative when `n` is large. `fibIter(1000)` is `0.03ms` while `fib(30)` recursive is `~17ms`. Memoized is also tiny at `0.008ms`.
 
 ## Classes and Instances
 
@@ -150,7 +153,7 @@ d.bark(d)            # woof from Rex
 
 You create an instance by calling the class like a function: `Dog()`. Field access uses `.` and is compiled to `OP_PROPERTY_ACCESS` and `OP_PROPERTY_SET`. If you read a missing field you get a `NameError` that says the instance has no property.
 
-Instances keep their fields in their own `SymbolTable` and keep a pointer to the `Class`. `to_string` for `class`, `instance`, `function`, `file`, and `list` currently reports “not yet available” and returns a `ProgramError`.
+Instances keep their fields in their own `SymbolTable` and keep a pointer to the `Class`. `to_string` converts numbers, strings, lists, and pointers (`<pointer 0x...>`); conversion of `class`, `instance`, `function`, `file`, and other unsupported types raises a catchable `RuntimeError` saying conversion is not yet available.
 
 ## Indexing
 
@@ -167,7 +170,7 @@ lst[1] = 99
 lst[1] = lst[1]  # also ok
 ```
 
-Out of range or assigning a multi character string to a string index raises `IndexError`. Assignment to a list index uses `freeObject` correctly and checks `ownsValue` for strings.
+Out of range indices raise `IndexError`, and assigning a string whose length is not one to a string index also raises `IndexError`. For a variable `s`, `s[0] = "a"` stores the updated string back into `s`; because strings are copy-on-write, aliases keep their previous value. List index assignment replaces the element in the shared list, so the change is visible through aliases. An index assignment expression evaluates to `1`.
 
 ## Operators
 
@@ -175,9 +178,11 @@ Arc gives you the familiar set:
 
 * **Arithmetic:** `+` `-` `*` `/` `^` (power) and unary `-` and `+`
 * **Comparison:** `==` `!=` `<` `>` `<=` `>=` - each pushes `1` or `0`
-* **Logical:** `AND` `OR` `NOT` (all case insensitive)
+* **Logical:** `AND` `OR` `NOT` (all case insensitive). `AND` binds tighter than `OR`. All three give `1` or `0`: `AND` and `OR` short-circuit so the right side only runs when the left side does not decide the result, and `NOT` negates truthiness (`0`, `0.0`, `null`, `""`, `[]`, and null pointers are falsy; non-zero numbers, non-empty strings/lists, non-null pointers, and other objects are truthy).
 
-Comparisons on numbers use `double` or `int64_t` directly on the `Value` stack for speed. `OP_DIV` checks for `0` and raises `ValueError: Division by zero`. String `+` concatenates, string `* int` repeats.
+Comparisons on numbers use `double` or `int64_t` directly on the `Value` stack for speed. `OP_DIV` checks for `0` and raises `ValueError: Division by zero`. String `+` concatenates, and string `* int` repeats; string growth paths have overflow guards, and an oversized concatenation or repetition raises `ValueError`.
+
+Native addresses are opaque `Pointer` values (typically from FFI) with `typeof(pointer) == "pointer"`. They print as `<pointer 0x...>`; non-null pointers are truthy and null pointers are falsy, so `IF`, `WHILE`, and `NOT` treat null pointers as false and non-null pointers as true. Binary comparisons `==` and `!=` compare addresses (a null pointer equals `null`). Pointer arithmetic, ordering, `AND`/`OR`, indexing, calls, property access, iteration, and conversion with `to_int` raise catchable type errors. See [FFI](ffi.md) for the full pointer model.
 
 Unknown binary or unary operators do not crash. The compiler emits a yellow warning that names the operator and says the operation will be ignored.
 
@@ -222,11 +227,11 @@ FOR ch IN "Arc" THEN
 END
 ```
 
-`FOR` is compiled to `OP_FOR_PREP` (push iterable, length, index) and `OP_FOR_ITER` (check `index < length`, push item, bump index, or clean up and exit). `BREAK` and `CONTINUE` inside a `FOR` correctly clean up the three values `iterable, length, index` before jumping. Outside any loop they warn and do nothing.
+`FOR` is compiled to `OP_FOR_PREP` (push iterable, length, index) and `OP_FOR_ITER` (check `index` against the saved length and the current one, push item, bump index, or clean up and exit), so shrinking a list inside its own loop is safe. `BREAK` and `CONTINUE` inside a `FOR` correctly clean up the three values `iterable, length, index` before jumping, and leave any `TRY` block they jump out of.
 
 ### BREAK and CONTINUE
 
-They only work inside `WHILE` or `FOR`. The compiler tracks `LoopInfo` and patches `breaks` and `continues` lists. Using them at top level gives a warning that points at the keyword with a caret.
+They only work inside `WHILE` or `FOR`. The compiler tracks `LoopInfo` and patches `breaks` and `continues` lists. Using them outside a loop is a compile error that points at the keyword with a caret.
 
 ### TRY and CATCH
 
@@ -238,7 +243,7 @@ CATCH e THEN
 END
 ```
 
-`TRY` compiles to `OP_TRY_PUSH catch`, `body`, `OP_TRY_POP`, `OP_JUMP end`, `catch: STORE_VAR e, POP, handler, end:`. At runtime `vmRun` keeps a `tryStack`. On error it unwinds frames, restores `sp` and `ip`, pushes the error string, and continues at the catch. If no `TRY` is on the stack, the error returns from `vmRun`.
+`TRY` compiles to `OP_TRY_PUSH catch`, `body`, `OP_TRY_POP`, `OP_JUMP end`, `catch: STORE_VAR e, POP, handler, end:`. At runtime `vmRun` keeps a `tryStack`. On error it unwinds frames, restores `sp` and `ip`, pushes the error string, and continues at the catch. If no `TRY` is on the stack, the error returns from `vmRun`. Nested `TRY` handlers are capped at 256; exceeding the limit raises a catchable `RuntimeError`.
 
 ### DO ... END
 
@@ -289,6 +294,23 @@ print(nested)  # 12
 
 Under the hood a `DO` node (`NODE_DO`) compiles its body with the same local-slot machinery a function body uses, so the block gets its own locals without a call frame.
 
+### VAR in nested blocks
+
+Inside a function, `IF`, `WHILE`, `FOR`, and `TRY` bodies share the variables around them. `VAR` on a name that already exists there updates that variable, just as it does at the top level. A name first declared in such a body is only visible until the body ends, so declare it before the block if you need it afterwards:
+
+```arc
+FN f(flag) THEN
+    VAR x = 1
+    IF flag THEN
+        VAR x = 2     # updates x
+        VAR y = 3     # gone after END
+    END
+    RETURN x
+END
+```
+
+Only `DO ... END` creates a new variable for a name that already exists. The `CATCH` variable is also separate from any outer variable of the same name inside a function.
+
 ## Imports
 
 ```arc
@@ -298,7 +320,7 @@ IMPORT "__c_tools"
 IMPORT "__sys"
 ```
 
-A path that starts with `@` is looked up in `$PREFIX/share/arc/lib`. A name like `__c_tools` with no slash loads a native module registered in `stdlibModules`. At runtime `OP_IMPORT` first checks native modules, then resolves the file via `resolveImportPath` and compiles it into a new `CallFrame` that shares the global `SymbolTable`.
+A path that starts with `@` is looked up in `$PREFIX/share/arc/lib`, or in the directory named by the `ARC_LIB_DIR` environment variable if it is set. A name like `__c_tools` with no slash loads a native module registered in `stdlibModules`. At runtime `OP_IMPORT` first checks native modules, then resolves the file via `resolveImportPath` and compiles it into a new `CallFrame` that shares the global `SymbolTable`.
 
 Use `--skip-evaluation` if you just want to check that imports and syntax are valid.
 
@@ -308,19 +330,17 @@ Use `--skip-evaluation` if you just want to check that imports and syntax are va
 
  Warnings are for things that are not fatal but probably wrong:
 
- * `BREAK` outside a loop
- * `CONTINUE` outside a loop
  * `RETURN` outside a function
  * unknown binary or unary operator
 
 Warnings are yellow, go to stdout, and include file, line, column and a snippet like:
 
 ```
-Warning: 'BREAK' outside a loop
+Warning: 'RETURN' used outside of a function. This statement will have no effect.
 File tests/foo.arc, line 2, column 1
 
-BREAK
-^^^^^
+RETURN 42
+^^^^^^^^^
 ```
 
 ## Putting It Together

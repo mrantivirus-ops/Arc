@@ -31,6 +31,7 @@ typedef enum ObjType {
   OBJ_CONTINUE,
   OBJ_CLASS,
   OBJ_INSTANCE,
+  OBJ_POINTER,
   OBJ_NULL
 } ObjType;
 
@@ -65,7 +66,7 @@ typedef struct String {
   char *value;
   uint64_t len, capacity;
   long hash;
-  bool isBuffer, ownsValue;
+  bool isBuffer, ownsValue, finished;
 } String;
 
 typedef struct List {
@@ -114,6 +115,8 @@ typedef struct ProgramError {
   Object base;
 
   char* details;
+  bool isExit;
+  int64_t exitCode;
 } ProgramError;
 
 typedef struct Return {
@@ -158,6 +161,15 @@ typedef struct Instance {
   SymbolTable* fields;
 } Instance;
 
+typedef void (*PointerCleanup)(void* ptr);
+
+typedef struct Pointer {
+  Object base;
+
+  void* ptr;
+  PointerCleanup cleanup;
+} Pointer;
+
 Number* initInt(int64_t value);
 Number* initFloat(double value);
 Number* copyNumber(Number *num);
@@ -169,6 +181,7 @@ String* initString(char *value, uint64_t len);
 String* noCopyInitString(char *value, uint64_t len);
 String* initStringConst(char *value, uint64_t len);
 String* initStringBuffer(size_t initialCapacity);
+String* getCharString(unsigned char c);
 String* copyString(String *str);
 char* internIdentifier(const char* value, uint64_t len);
 
@@ -182,6 +195,7 @@ NativeFunction* initNativeFunction(char *name, NativeFunc func, size_t requiredA
 Function* copyFunction(Function* func);
 NativeFunction* copyNativeFunction(NativeFunction* func);
 ProgramError* initProgramError(char *details);
+ProgramError* initExitError(int64_t code);
 Return* initReturn(Object* value);
 
 Break* initBreak(void);
@@ -190,6 +204,10 @@ Object* initNull(void);
 
 Class* initClass(ClassNode* node);
 Instance* initInstance(Class* klass, SymbolTable* globals);
+
+Pointer* initPointer(void* ptr);
+Pointer* initPointerWithCleanup(void* ptr, PointerCleanup cleanup);
+Pointer* copyPointer(Pointer* ptr);
 
 Object* copyObject(Object *obj);
 

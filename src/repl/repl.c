@@ -20,11 +20,11 @@ MemPool* symbolPool = NULL;
 MemPool* symbolTablePool = NULL;
 MemPool* functionPool = NULL;
 MemPool* instancePool = NULL;
+MemPool* pointerPool = NULL;
 
 Arena* parseArena = NULL;
 Arena* stringArena = NULL;
 Arena* objectArena = NULL;
-Arena* symbolPtrArena = NULL;
 Arena* poolArena = NULL;
 
 void initMemPools() {
@@ -35,13 +35,13 @@ void initMemPools() {
   symbolTablePool = initPool(sizeof(SymbolTable));
   functionPool = initPool(sizeof(Function));
   instancePool = initPool(sizeof(Instance));
+  pointerPool = initPool(sizeof(Pointer));
 }
 
 void initArenas() {
   parseArena = arenaCreate();
   stringArena = arenaCreate();
   objectArena = arenaCreate();
-  symbolPtrArena = arenaCreate();
   poolArena = arenaCreate();
 }
 
@@ -49,7 +49,6 @@ void freeArenas() {
   arenaDestroy(parseArena);
   arenaDestroy(stringArena);
   arenaDestroy(objectArena);
-  arenaDestroy(symbolPtrArena);
   arenaDestroy(poolArena);
 }
 
@@ -61,6 +60,7 @@ void freeMemPools() {
   freePool(symbolTablePool);
   freePool(functionPool);
   freePool(instancePool);
+  freePool(pointerPool);
 }
 
 void registerBuiltins(SymbolTable* table) {
@@ -99,7 +99,7 @@ void registerBuiltins(SymbolTable* table) {
   freeObject((Object*)stream_tellFn);
 
   NativeFunction* stream_seekFn = initNativeFunction("stream_seek", builtIn_stream_seek, 3, false);
-  setTable(table, internIdentifier("stream_seek", 1), VAL_OBJ((Object*)stream_seekFn));
+  setTable(table, internIdentifier("stream_seek", 11), VAL_OBJ((Object*)stream_seekFn));
   freeObject((Object*)stream_seekFn);
 
   // Errors

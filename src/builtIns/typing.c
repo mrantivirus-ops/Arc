@@ -9,6 +9,8 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <inttypes.h>
+#include <stdint.h>
+#include <math.h>
 
 Object* builtIn_typeof(Object** args, size_t argCount) {
   (void)argCount;
@@ -44,10 +46,19 @@ Object* builtIn_to_int(Object** args, size_t argCount) {
       return (Object*)initInt(num->as.i);
     }
 
-    return (Object*)initInt(num->as.f);
+    double f = num->as.f;
+    if (!isfinite(f) || f < (double)INT64_MIN || f >= (double)INT64_MAX) {
+      return (Object*)initProgramError("Numeric value out of range.");
+    }
+
+    return (Object*)initInt((int64_t)f);
   }
 
   char *s = ((String*)obj)->value;
+  if (s[0] == '\0') {
+    return (Object*)initProgramError("Invalid numeric value.");
+  }
+
   char* end;
 
   errno = 0;
@@ -58,26 +69,28 @@ Object* builtIn_to_int(Object** args, size_t argCount) {
     return (Object*)initProgramError("Numeric value out of range.");
   }
 
-  if (*end != '\0') {
+  if (end == s || *end != '\0') {
     return (Object*)initProgramError("Invalid numeric value.");
   }
 
   return (Object*)initInt(val);
 }
 
-Object* builtIn_to_string(Object** args, size_t argCount) {
-  (void)argCount;
+#define MAX_TO_STRING_DEPTH 64
 
-  Object* arg0 = args[0];
-
+static Object* to_stringDepth(Object* arg0, int depth) {
   switch (arg0->type) {
-    case OBJ_STRING: return copyObject(arg0);
+    case OBJ_STRING: return (Object*)copyString((String*)arg0);
 
     case OBJ_NUMBER_INT: { 
       int64_t val = ((Number*)arg0)->as.i;
 
       size_t len = snprintf(NULL, 0, "%" PRId64, val);
       char *str = malloc(len + 1);
+
+      if (!str) {
+        return (Object*)initProgramError("Failed to convert object to string: Out of memory.");
+      }
 
       snprintf(str, len + 1, "%" PRId64, val);
       return (Object*)noCopyInitString(str, len);
@@ -89,37 +102,74 @@ Object* builtIn_to_string(Object** args, size_t argCount) {
       size_t len = snprintf(NULL, 0, "%f", val);
       char *str = malloc(len + 1);
 
+      if (!str) {
+        return (Object*)initProgramError("Failed to convert object to string: Out of memory.");
+      }
+
       snprintf(str, len + 1, "%f", val);
       return (Object*)noCopyInitString(str, len);
     }
 
+    case OBJ_POINTER: {
+      void* ptr = ((Pointer*)arg0)->ptr;
+      int len = snprintf(NULL, 0, "<pointer 0x%" PRIxPTR ">", (uintptr_t)ptr);
+      char *str = malloc((size_t)len + 1);
+
+      if (!str) {
+        return (Object*)initProgramError("Failed to convert object to string: Out of memory.");
+      }
+
+      snprintf(str, (size_t)len + 1, "<pointer 0x%" PRIxPTR ">", (uintptr_t)ptr);
+      return (Object*)noCopyInitString(str, (uint64_t)len);
+    }
+
     case OBJ_LIST: {
+      if (depth >= MAX_TO_STRING_DEPTH) {
+        return (Object*)initString("[...]", 5);
+      }
+
       List* list = (List*)arg0;
 
       size_t cap = 16;
       char* buf = malloc(cap);
       size_t len = 0;
 
+      if (!buf) {
+        return (Object*)initProgramError("Failed to convert object to string: Out of memory.");
+      }
+
       buf[len++] = '[';
 
       for (uint64_t i = 0; i < list->size; i++) {
         Object* elem = list->objects[i];
 
-        Object* strObj = builtIn_to_string(&elem, 1);
+        Object* strObj = to_stringDepth(elem, depth + 1);
 
-        if (strObj->type == OBJ_ERROR) {
+        if (!strObj || strObj->type == OBJ_ERROR) {
           free(buf);
-          return strObj; 
+          return strObj ? strObj : (Object*)initProgramError("Failed to convert object to string.");
         }
 
         String* s = (String*)strObj;
 
         size_t slen = s->len;
 
+        if (len + slen + 4 < len) {
+          free(buf);
+          freeObject(strObj);
+          return (Object*)initProgramError("Failed to convert object to string: Out of memory.");
+        }
+
         // grow buffer if needed
         if (len + slen + 2 + 2 >= cap) {
-          while (len + slen + 2 + 2 >= cap)
+          while (len + slen + 2 + 2 >= cap) {
+            if (cap > SIZE_MAX / 2) {
+              free(buf);
+              freeObject(strObj);
+              return (Object*)initProgramError("Failed to convert object to string: Out of memory.");
+            }
             cap *= 2;
+          }
 
           char* newBuf = realloc(buf, cap);
 
@@ -157,4 +207,9 @@ Object* builtIn_to_string(Object** args, size_t argCount) {
   snprintf(buf, sizeof(buf), "Conversion from type '%s' to type 'string' is not yet available.", typeofobj(arg0));
 
   return (Object*)initProgramError(buf);
+}
+
+Object* builtIn_to_string(Object** args, size_t argCount) {
+  (void)argCount;
+  return to_stringDepth(args[0], 0);
 }

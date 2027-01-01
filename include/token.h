@@ -40,12 +40,9 @@ typedef enum TokType {
   TOK_INVALID
 } TokType;
 
-extern const char* binOpStr[];
-
-extern const char *KEYWORDS[];
-
 #include "position.h"
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -53,19 +50,15 @@ typedef struct Token {
   TokType type;
 
   Position start, end;
+  size_t len;
 
   union {
     char* s;
     double f;
     int64_t i;
   } val;
-
-  bool needsToBeFreed;
 } Token;
 
-Token initToken(TokType type, void *value, bool needsToBeFreed, Position start, Position end);
-
-void freeToken(Token* t);
-void freeTokens(Token* t, unsigned long s);
+Token initToken(TokType type, void *value, Position start, Position end);
 
 #endif // TOKEN_H

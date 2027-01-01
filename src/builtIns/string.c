@@ -5,26 +5,18 @@
 
 #include <string.h>
 #include <stdlib.h>
+#include <stdint.h>
 
-static int __countTokens_internal(const char *str, const char *delim) {
-  int count = 1;
-  const char *p = str;
-  size_t dlen = strlen(delim);
+static const char* findDelimiter(const char *haystack, size_t hlen, const char *needle, size_t nlen, size_t start) {
+  if (nlen == 0 || nlen > hlen || start > hlen - nlen) return NULL;
 
-  while ((p = strstr(p, delim)) != NULL) {
-    count++;
-    p += dlen;
+  for (size_t i = start; i + nlen <= hlen; i++) {
+    if (haystack[i] == needle[0] && memcmp(haystack + i, needle, nlen) == 0) {
+      return haystack + i;
+    }
   }
 
-  return count;
-}
-
-static void __freeSplit_internal(char **arr, int n) {
-  for (int i = 0; i < n; i++) {
-    free(arr[i]);
-  }
-
-  free(arr);
+  return NULL;
 }
 
 Object* builtIn_split_string(Object** args, size_t argCount) {
@@ -54,64 +46,59 @@ Object* builtIn_split_string(Object** args, size_t argCount) {
 
   String* delim = (String*)delimObj;
 
-  if (delim->value[0] == '\0') {
+  if (delim->len == 0) {
     return (Object*)initProgramError("Empty delimiter not allowed.");
   }
 
-  size_t dlen = strlen(delim->value);
-  int tokens = __countTokens_internal(string->value, delim->value);
+  size_t dlen = (size_t)delim->len;
+  size_t tokens = 1;
+  size_t scanStart = 0;
 
-  char **out = malloc(sizeof(char *) * (tokens + 1));
-  if (!out) return (Object*)initProgramError("Failed to split string. (Memory Error)");
+  while (scanStart <= (size_t)string->len) {
+    const char* found = findDelimiter(string->value, (size_t)string->len, delim->value, dlen, scanStart);
+    if (!found) break;
+    tokens++;
+    scanStart = (size_t)(found - string->value) + dlen;
+  }
 
-  int i = 0;
+  String** res = malloc(sizeof(String*) * tokens);
+  if (!res) return (Object*)initProgramError("Failed to split string. (Memory Error)");
 
-  const char *start = string->value;
-  const char *pos;
+  size_t count = 0;
+  size_t start = 0;
 
-  while ((pos = strstr(start, delim->value)) != NULL) {
-    size_t len = pos - start;
+  while (start <= (size_t)string->len) {
+    const char* found = findDelimiter(string->value, (size_t)string->len, delim->value, dlen, start);
+    if (!found) break;
 
-    out[i] = malloc(len + 1);
-
-    if (!out[i]) {
-      __freeSplit_internal(out, i);
+    size_t pos = (size_t)(found - string->value);
+    res[count] = initString(string->value + start, pos - start);
+    if (!res[count]) {
+      for (size_t j = 0; j < count; j++) freeObject((Object*)res[j]);
+      free(res);
       return (Object*)initProgramError("Failed to split string. (Memory Error)");
-    } 
+    }
 
-    memcpy(out[i], start, len);
-    out[i][len] = '\0';
-
-    i++;
+    count++;
     start = pos + dlen;
   }
 
-  out[i] = strdup(start);
-
-  if (!out[i]) {
-    __freeSplit_internal(out, i);
+  res[count] = initString(string->value + start, (size_t)string->len - start);
+  if (!res[count]) {
+    for (size_t j = 0; j < count; j++) freeObject((Object*)res[j]);
+    free(res);
     return (Object*)initProgramError("Failed to split string. (Memory Error)");
   }
-  
-  i++;
-  out[i] = NULL;
+  count++;
 
-  String** res = malloc(sizeof(String*) * (tokens + 1));
-
-  if (!res) {
-    __freeSplit_internal(out, i);
+  Object* list = (Object*)initList((Object**)res, count, count);
+  if (!list) {
+    for (size_t j = 0; j < count; j++) freeObject((Object*)res[j]);
+    free(res);
     return (Object*)initProgramError("Failed to split string. (Memory Error)");
   }
 
-  for (int j = 0; j < i; j++) {
-    res[j] = initString(out[j], strlen(out[j]));
-  }
-
-  __freeSplit_internal(out, i);
-
-  Object* list = (Object*)initList((Object**)res, i, i); 
   free(res);
-
   return list;
 }
 
@@ -140,20 +127,39 @@ Object* builtIn_append_char(Object** args, size_t argCount) {
     return (Object*)initProgramError("Expected 2nd argument's length to be 1.");
   }
 
-  char c = cStr->value[0];
-  
-  if (s->base.isStatic && !s->isBuffer) {
-    String* fresh = initString(s->value, s->len);
-    if (!fresh) return (Object*)initProgramError("Failed to append character (Memory error)");
-    s = fresh;
+  if (s->isBuffer && (s->finished || !s->value)) {
+    return (Object*)initProgramError("String buffer has already been finalized.");
   }
 
-  if (s->len + 1 >= s->capacity) {
+  char c = cStr->value[0];
+  bool cloned = false;
+  
+  if (!s->isBuffer && (s->base.isStatic || s->base.refCount > 1)) {
+    String* fresh = initString(s->value ? s->value : "", s->len);
+    if (!fresh) return (Object*)initProgramError("Failed to append character (Memory error)");
+    s = fresh;
+    cloned = true;
+  }
+
+  if (s->len >= UINT64_MAX - 1) {
+    if (cloned) freeObject((Object*)s);
+    return (Object*)initProgramError("Failed to append character (Memory error)");
+  }
+
+  if (s->len >= s->capacity) {
     size_t newCap = s->capacity ? s->capacity * 2 : 8;
+    if (newCap <= s->len) newCap = (size_t)s->len + 1;
+    if (newCap > SIZE_MAX - 1) {
+      if (cloned) freeObject((Object*)s);
+      return (Object*)initProgramError("Failed to append character (Memory error)");
+    }
 
-    char *buf = realloc(s->value, newCap);
+    char *buf = realloc(s->value, newCap + 1);
 
-    if (!buf) return (Object*)initProgramError("Failed to append character (Memory error)");
+    if (!buf) {
+      if (cloned) freeObject((Object*)s);
+      return (Object*)initProgramError("Failed to append character (Memory error)");
+    }
 
     s->value = buf;
     s->capacity = newCap;
@@ -186,7 +192,31 @@ Object* builtIn_string_finish(Object** args, size_t argCount) {
 
   String* buf = (String*)obj;
 
-  String* result = noCopyInitString(buf->value, buf->len);
+  if (!buf->isBuffer) {
+    return (Object*)initProgramError("Expected argument 1 to be a string buffer.");
+  }
+
+  if (buf->finished || !buf->value) {
+    return (Object*)initProgramError("String buffer has already been finalized.");
+  }
+
+  char* empty = malloc(1);
+  if (!empty) {
+    return (Object*)initProgramError("Failed to finalize string buffer.");
+  }
+  empty[0] = '\0';
+
+  char* value = buf->value;
+  uint64_t len = buf->len;
+
+  /* Detach the buffer's storage so the result owns it exclusively. */
+  buf->value = empty;
+  buf->len = 0;
+  buf->capacity = 0;
+  buf->ownsValue = true;
+  buf->finished = true;
+
+  String* result = noCopyInitString(value, len);
   if (!result) return (Object*)initProgramError("Failed to finalize string buffer.");
 
   return (Object*)result;
@@ -217,7 +247,7 @@ Object* builtIn_char_at(Object** args, size_t argCount) {
     return (Object*)initProgramError("Index out of bounds.");
   }
 
-  return (Object*)initInt(str->value[idx]);
+  return (Object*)initInt((unsigned char)str->value[idx]);
 }
 
 Object* builtIn_char_to_string(Object** args, size_t argCount) {
@@ -235,6 +265,5 @@ Object* builtIn_char_to_string(Object** args, size_t argCount) {
     return (Object*)initProgramError("Char code out of byte range (0-255).");
   }
 
-  char buf[2] = { (char)code, '\0' };
-  return (Object*)initString(buf, 1);
+  return (Object*)getCharString((unsigned char)code);
 }

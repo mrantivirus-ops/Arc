@@ -8,7 +8,14 @@
 #include <errno.h>
 #include <inttypes.h>
 
-static void printInternal(Object* obj) {
+#define MAX_PRINT_DEPTH 64
+
+static void printInternalDepth(Object* obj, int depth) {
+  if (!obj) {
+    printf("null");
+    return;
+  }
+
   switch (obj->type) {
     case OBJ_NUMBER_INT:
       printf("%" PRId64, ((Number*)obj)->as.i);
@@ -18,15 +25,22 @@ static void printInternal(Object* obj) {
       printf("%f", ((Number*)obj)->as.f);
       break;
 
-    case OBJ_STRING:
-      printf("%s", ((String*)obj)->value);
+    case OBJ_STRING: {
+      String *s = (String*)obj;
+      if (s->value && s->len > 0) fwrite(s->value, 1, (size_t)s->len, stdout);
       break;
+    }
 
     case OBJ_LIST: {
+      if (depth >= MAX_PRINT_DEPTH) {
+        printf("[...]");
+        break;
+      }
+
       List* list = (List*)obj;
       printf("[");
       for (uint64_t i = 0; i < list->size; i++) {
-        printInternal(list->objects[i]);
+        printInternalDepth(list->objects[i], depth + 1);
         if (i + 1 < list->size) printf(", ");
       }
       printf("]");
@@ -38,10 +52,19 @@ static void printInternal(Object* obj) {
       break;
     }
 
+    case OBJ_POINTER: {
+      printf("<pointer 0x%" PRIxPTR ">", (uintptr_t)((Pointer*)obj)->ptr);
+      break;
+    }
+
     default:
       printf("<object>");
       break;
   }
+}
+
+static void printInternal(Object* obj) {
+  printInternalDepth(obj, 0);
 }
 
 Object* builtIn_print(Object** args, size_t argCount) {
@@ -57,10 +80,10 @@ Object* builtIn_print(Object** args, size_t argCount) {
 }
 
 Object* builtIn_get_input(Object** args, size_t argCount) {
-  if (argCount > 1) {
+  if (argCount != 1) {
     char buf[256];
 
-    snprintf(buf, sizeof(buf), "Expected at most 1 argument, received %zu.", argCount);
+    snprintf(buf, sizeof(buf), "Expected 1 argument, received %zu.", argCount);
 
     return (Object*)initProgramError(buf);
   }
@@ -75,12 +98,15 @@ Object* builtIn_get_input(Object** args, size_t argCount) {
     return (Object*)initProgramError(buf);
   }
 
-  printf("%s", ((String*)arg)->value);
+  String* prompt = (String*)arg;
+  if (prompt->value && prompt->len > 0) fwrite(prompt->value, 1, (size_t)prompt->len, stdout);
+  fflush(stdout);
   
   size_t size = 0;
   size_t capacity = 256;
 
-  char* buf = malloc(capacity);
+  /* +1 leaves room for the NUL terminator at exactly capacity bytes. */
+  char* buf = malloc(capacity + 1);
 
   if (!buf) {
     return (Object*)initProgramError("Unable to read input from user.");
@@ -90,9 +116,14 @@ Object* builtIn_get_input(Object** args, size_t argCount) {
 
   while ((c = getchar()) != EOF && c != '\n') {
     if (size >= capacity) {
+      if (capacity > SIZE_MAX / 2 - 1) {
+        free(buf);
+        return (Object*)initProgramError("Input too large.");
+      }
+
       capacity *= 2;
 
-      void* tmp = realloc(buf, capacity);
+      void* tmp = realloc(buf, capacity + 1);
 
       if (!tmp) {
         free(buf);
@@ -108,6 +139,7 @@ Object* builtIn_get_input(Object** args, size_t argCount) {
   buf[size] = '\0';
 
   Object* s = (Object*)noCopyInitString(buf, size);
+  if (!s) return (Object*)initProgramError("Unable to read input from user.");
   return s;
 }
 
